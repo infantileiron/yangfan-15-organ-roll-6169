@@ -18,7 +18,6 @@ from src.utils.csv_data import render_csv
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(minutes=10)
-MAX_ATTEMPTS = 3
 
 
 def claim():
@@ -26,18 +25,13 @@ def claim():
     stale = and_(Run.status == Stage.RUNNING.value, Run.started_at < expired)
     available = or_(Run.status == Stage.QUEUED.value, stale)
     with Session.begin() as db:
-        exhausted = db.scalars(select(Run).where(stale, Run.attempts >= MAX_ATTEMPTS).with_for_update(skip_locked=True))
-        for run in exhausted:
-            run.status = Stage.FAILED.value
-            run.error = "后台任务多次中断。请提交新的计算单。"
-            run.finished_at = utcnow()
-            record(db, "worker", "run_failed", run.id)
         run = db.scalar(
-            select(Run).where(available, Run.attempts < MAX_ATTEMPTS)
+            select(Run).where(available)
             .order_by(Run.created_at, Run.id).limit(1).with_for_update(skip_locked=True)
         )
         if run is None:
             return None
+        # 计算是确定性的：扫描中断后用同一租约续跑会得到同一结论，重复尝试不另发结论。
         run.status = Stage.RUNNING.value
         run.lease = new_id()
         run.started_at = utcnow()
@@ -81,11 +75,19 @@ def execute(job):
     if error:
         result = None
     stage = Stage.FAILED.value if error else Stage.SUCCEEDED.value
+    committed = False
     with Session.begin() as db:
+        # 只有仍持有该租约的运行中计算单才能落结论：中断后已被重新领取的执行
+        # 不会覆盖其他进程已经发出的结论。
         change = db.execute(update(Run).where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value).values(
-            status=stage, result=result, artifact=artifact if not error else None, error=error, finished_at=utcnow(),
+            status=stage, result=result, artifact=artifact if not error else None, error=error,
+            finished_at=utcnow(),
         ))
         if change.rowcount:
+            committed = True
+            if error:
+                # 失败没有结论，释放唯一键让同一批可以重新提交。
+                db.execute(update(Run).where(Run.id == run_id).values(conclusion_key=None))
             record(db, "worker", f"run_{stage}", run_id)
-    if artifact and (error or not change.rowcount):
+    if artifact and not committed:
         (ARTIFACTS / artifact).unlink(missing_ok=True)

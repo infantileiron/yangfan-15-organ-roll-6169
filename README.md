@@ -40,6 +40,18 @@
 
 计算参数为 **条件分位数**，取值 0.5 至 0.99，默认 0.9。在 `POST /api/runs` 的 JSON 中使用 `parameter` 字段传入。
 
+### 批次放行判定
+
+每次计算在结果中附带 `release` 结论，交接前据此给出整批能否放行：
+
+- **总覆盖率**：全部留出工单实耗落入预算的比例，门槛 88%。
+- **逐纸宽覆盖率**：按 `score_width` 分组的留出覆盖率，每个有留出实耗的纸宽各自门槛 85%。
+- 总覆盖率与所有有实耗纸宽都达标时为 `approve`（可以放行），任一纸宽未达标即 `hold`（暂缓放行），并列出 `failed_widths` 与原因。
+- 某个纸宽没有任何留出实耗时单列 `unverified`（未验证），不拖累其余纸宽的判定；总覆盖率以实际有实耗的留出工单为分母。
+- 覆盖率按“命中数 × 100 ≥ 门槛 × 样本数”做整数比较，临界样本不会因浮点四舍五入判错。
+
+同一批（同一数据版本、同一参数）重复提交返回原计算单，不新增第二条结论；计算中断后再次被领取会续跑并得到同一结论，已发出的结论不会被后到的尝试覆盖。
+
 ## 一次当班交接
 
 1. 08:10 出谱台交出槐音_风琴曲谱备料_2026-11-25.csv。
@@ -79,9 +91,10 @@ API 使用 `http://127.0.0.1:19454`，接口定义为 `/openapi.json`。数据�
 | 获取 JWT | `POST /api/auth/login` | JSON 包含 `email` 和 `password`。后续请求传 `Authorization: Bearer <token>` |
 | 查看数据 | `GET /api/datasets` | 返回数据版本与校验和。附加 `/{dataset_id}/csv` 下载有效 CSV 样板 |
 | 导入数据 | `POST /api/datasets` | JSON 包含 `name` 与完整 CSV 字符串 `csv` |
-| 创建计算 | `POST /api/runs` | JSON 包含 `dataset_id`、`label`、`parameter`，返回计算 ID |
-| 取结果 | `GET /api/runs/{run_id}` | 等待 `succeeded` 或 `failed`，完成后附加 `/csv` 下载结果 |
+| 创建计算 | `POST /api/runs` | JSON 包含 `dataset_id`、`label`、`parameter`，返回计算 ID。同批同参数重试返回原计算 ID |
+| 取结果 | `GET /api/runs/{run_id}` | 等待 `succeeded` 或 `failed`，完成后附加 `/csv` 下载结果，`release` 字段给出批次放行结论 |
 | 查业务交接建议 | `GET /api/domain/roll-allocation/{run_id}` | 返回项目专用的工位、样本或处置摘要 |
+| 查批次放行 | `GET /api/domain/batch-release/{run_id}` | 返回总覆盖率、逐纸宽状态与 `approve`/`hold` 结论 |
 | 签审 | `POST /api/runs/{run_id}/review` | JSON 包含 `decision`、`samples`、`note` |
 | 下载交接单 | `GET /api/runs/{run_id}/handoff.csv` | 签发后可下载，包含选中样本与交接记录 |
 | 查审计 | `GET /api/audit` | 最近 100 条业务变更 |

@@ -24,8 +24,12 @@ class PaperEstimate:
         return np.maximum(values[:, 0], self.model.predict(values))
 
     def validate(self, holdout):
-        observed = np.asarray([row["actual_m"] for row in holdout])
         predicted = self.predict(features(holdout))
+        return self.metrics(holdout, predicted)
+
+    def metrics(self, holdout, predicted):
+        observed = np.asarray([row["actual_m"] for row in holdout])
+        predicted = np.asarray(predicted)
         return [
             {"label": "留出工单数", "value": len(holdout)},
             {"label": "留出 Pinball Loss（米）",

@@ -24,6 +24,7 @@ def run_view(run, include_result=False):
     }
     if include_result:
         item["result"] = run.result
+        item["release"] = (run.result or {}).get("release")
     return item
 
 
